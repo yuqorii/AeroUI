@@ -24,6 +24,7 @@ local connections = {}
 -- Shared across re-requires / loadstring reloads so only one AeroUI exists.
 local sharedEnv = (typeof(getgenv) == "function" and getgenv()) or _G
 local CURRENT_KEY = "__AeroUI_CurrentLibrary__"
+local CONFIG_KEY = "__AeroUI_Configs__"
 local currentLibrary = sharedEnv[CURRENT_KEY]
 
 local function watch(connection)
@@ -160,6 +161,13 @@ function Library.new(options)
     local self = setmetatable({}, Library)
     self.Theme = mergeTheme(options.Theme)
     self.Windows = {}
+    self.Elements = {}
+
+    self.Configs = sharedEnv[CONFIG_KEY]
+    if type(self.Configs) ~= "table" then
+        self.Configs = {}
+        sharedEnv[CONFIG_KEY] = self.Configs
+    end
 
     local gui = create("ScreenGui", {
         Name = options.Name or "AeroUI",
@@ -201,6 +209,47 @@ function Library:Destroy()
     self.Windows = {}
 end
 
+function Library:RegisterElement(element, kind, title, sectionTitle, tabName)
+    self.Elements[#self.Elements + 1] = {
+        Element = element,
+        Kind = kind,
+        Title = title or kind,
+        Section = sectionTitle or "",
+        Tab = tabName or "",
+    }
+end
+
+local function configKey(entry)
+    return entry.Tab .. "." .. entry.Section .. "." .. entry.Title
+end
+
+function Library:GetConfig()
+    local data = {}
+    for _, entry in ipairs(self.Elements) do
+        local element = entry.Element
+        if element and type(element.Get) == "function" then
+            local success, value = pcall(element.Get, element)
+            if success then
+                data[configKey(entry)] = value
+            end
+        end
+    end
+    return data
+end
+
+function Library:ApplyConfig(data)
+    if type(data) ~= "table" then return end
+    for _, entry in ipairs(self.Elements) do
+        local element = entry.Element
+        if element and type(element.Set) == "function" then
+            local value = data[configKey(entry)]
+            if value ~= nil then
+                pcall(element.Set, element, value, true)
+            end
+        end
+    end
+end
+
 function Library:CreateWindow(options)
     options = options or {}
     local window = setmetatable({}, Window)
@@ -237,10 +286,19 @@ function Library:CreateWindow(options)
         ClipsDescendants = true,
     }, {
         create("UICorner", { CornerRadius = UDim.new(0, 12) }),
-        create("UIStroke", { Color = theme.Outline, Transparency = 0.35, Thickness = 1 }),
+        create("UIStroke", { Color = theme.Outline, Transparency = 0.3, Thickness = 1 }),
         create("UIScale", { Scale = 1 }),
+        create("Frame", {
+            Size = UDim2.new(1, -24, 0, 1),
+            Position = UDim2.fromOffset(12, 0),
+            BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+            BackgroundTransparency = 0.94,
+            BorderSizePixel = 0,
+            ZIndex = 3,
+        }),
     }, self.Gui)
     window.Main = main
+    window.Shadow = shadow
     window.Scale = main:FindFirstChildOfClass("UIScale")
 
     local function updateScale()
@@ -260,7 +318,15 @@ function Library:CreateWindow(options)
         BackgroundColor3 = theme.Panel,
         BorderSizePixel = 0,
         ZIndex = 3,
-    }, {}, main)
+    }, {
+        create("UIGradient", {
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, theme.Panel),
+                ColorSequenceKeypoint.new(1, theme.Section),
+            }),
+            Rotation = 90,
+        }),
+    }, main)
 
     create("Frame", {
         Size = UDim2.new(1, 0, 0, 2),
@@ -270,15 +336,26 @@ function Library:CreateWindow(options)
         ZIndex = 4,
     }, {}, topbar)
 
+    create("Frame", {
+        Name = "BrandMark",
+        Position = UDim2.fromOffset(12, 14),
+        Size = UDim2.fromOffset(4, 18),
+        BackgroundColor3 = theme.Accent,
+        BorderSizePixel = 0,
+        ZIndex = 4,
+    }, {
+        create("UICorner", { CornerRadius = UDim.new(0, 2) }),
+    }, topbar)
+
     local title = create("TextLabel", {
         Name = "Title",
-        Position = UDim2.fromOffset(16, 0),
+        Position = UDim2.fromOffset(24, 0),
         Size = UDim2.new(0, 320, 1, 0),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamBold,
         Text = options.Title or "AeroUI",
         TextColor3 = theme.Text,
-        TextSize = 16,
+        TextSize = 15,
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 4,
     }, {}, topbar)
@@ -304,6 +381,15 @@ function Library:CreateWindow(options)
         ZIndex = 4,
     }, {}, topbar)
 
+    -- Transparent hit area above the labels but below the window buttons.
+    local dragArea = create("Frame", {
+        Name = "DragArea",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ZIndex = 5,
+    }, {}, topbar)
+
     local minimize = create("TextButton", {
         Name = "Minimize",
         AnchorPoint = Vector2.new(1, 0),
@@ -315,7 +401,7 @@ function Library:CreateWindow(options)
         Text = "-",
         TextColor3 = theme.Text,
         TextSize = 18,
-        ZIndex = 5,
+        ZIndex = 6,
     }, {
         create("UICorner", { CornerRadius = UDim.new(0, 6) }),
     }, topbar)
@@ -332,7 +418,7 @@ function Library:CreateWindow(options)
         Text = "x",
         TextColor3 = theme.Text,
         TextSize = 15,
-        ZIndex = 5,
+        ZIndex = 6,
     }, {
         create("UICorner", { CornerRadius = UDim.new(0, 6) }),
     }, topbar)
@@ -389,13 +475,16 @@ function Library:CreateWindow(options)
     local dragging = false
     local dragOffset = Vector2.new(0, 0)
 
-    topbar.InputBegan:Connect(function(input)
+    local function beginDrag(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 then
             dragging = true
             local center = main.AbsolutePosition + main.AbsoluteSize / 2
             dragOffset = input.Position - center
         end
-    end)
+    end
+
+    dragArea.InputBegan:Connect(beginDrag)
+    topbar.InputBegan:Connect(beginDrag) -- fallback if the executor targets the parent
 
     watch(UserInputService.InputChanged:Connect(function(input)
         if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
@@ -442,6 +531,7 @@ function Library:CreateWindow(options)
             local selected = other == tab
             other.Selected = selected
             other.Button.BackgroundColor3 = selected and theme.Element or theme.Panel
+            other.Button.TextColor3 = selected and theme.Accent or theme.Text
             other.Indicator.Visible = selected
             other.Scrolling.Visible = selected
         end
@@ -463,13 +553,14 @@ function Library:CreateWindow(options)
             BackgroundColor3 = theme.Panel,
             BorderSizePixel = 0,
             Font = Enum.Font.GothamSemibold,
-            Text = "   " .. name,
+            Text = name,
             TextColor3 = theme.Text,
-            TextSize = 13,
+            TextSize = 12,
             TextXAlignment = Enum.TextXAlignment.Left,
             ZIndex = 5,
         }, {
             create("UICorner", { CornerRadius = UDim.new(0, 8) }),
+            create("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 8) }),
         }, tabList)
         tab.Button = button
 
@@ -533,12 +624,19 @@ function Library:CreateWindow(options)
 
     function window:Close()
         self.Main.Visible = false
-        shadow.Visible = false
+        self.Shadow.Visible = false
     end
 
     function window:Open()
         self.Main.Visible = true
-        shadow.Visible = true
+        self.Shadow.Visible = true
+    end
+
+    function window:Toggle()
+        local visible = not self.Main.Visible
+        self.Main.Visible = visible
+        self.Shadow.Visible = visible
+        return visible
     end
 
     function window:Destroy()
@@ -611,7 +709,16 @@ function Tab:AddSection(title, options)
         TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 6,
     }, {
-        create("UIPadding", { PaddingRight = UDim.new(0, 22) }),
+        create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 22) }),
+        create("Frame", {
+            Position = UDim2.fromOffset(0, 3),
+            Size = UDim2.fromOffset(3, 16),
+            BackgroundColor3 = self.Theme.Accent,
+            BorderSizePixel = 0,
+            ZIndex = 7,
+        }, {
+            create("UICorner", { CornerRadius = UDim.new(0, 2) }),
+        }),
     }, frame)
 
     local chevron = create("TextLabel", {
@@ -664,6 +771,15 @@ function Section:_add(instance)
     instance.Parent = self.Body
     self.Tab:UpdateCanvas()
     return instance
+end
+
+function Section:_register(element, kind, options)
+    local window = self.Tab and self.Tab.Window
+    local library = window and window.Library
+    if library and library.RegisterElement then
+        library:RegisterElement(element, kind, options.Title, self.Title, self.Tab.Name)
+    end
+    return element
 end
 
 function Section:Label(text, options)
@@ -774,6 +890,7 @@ function Section:Toggle(options)
     end
 
     apply(false, false)
+    self:_register(element, "Toggle", options)
     self:_add(row)
     return element
 end
@@ -923,6 +1040,7 @@ function Section:Slider(options)
     end
 
     apply(false)
+    self:_register(element, "Slider", options)
     self:_add(row)
     return element
 end
@@ -963,7 +1081,8 @@ function Section:Dropdown(options)
     addHover(button, theme.Element, theme.ElementHover)
 
     create("TextLabel", {
-        Size = UDim2.new(0.55, 0, 0, 34),
+        Position = UDim2.fromOffset(10, 0),
+        Size = UDim2.new(0.55, -10, 0, 34),
         BackgroundTransparency = 1,
         Font = Enum.Font.GothamMedium,
         Text = options.Title or "Dropdown",
@@ -1066,7 +1185,7 @@ function Section:Dropdown(options)
                 BackgroundColor3 = theme.Panel,
                 BorderSizePixel = 0,
                 Font = Enum.Font.Gotham,
-                Text = "   " .. tostring(option),
+                Text = tostring(option),
                 TextColor3 = tostring(option) == tostring(selected) and theme.Accent or theme.Text,
                 TextSize = 12,
                 TextXAlignment = Enum.TextXAlignment.Left,
@@ -1074,6 +1193,7 @@ function Section:Dropdown(options)
                 ZIndex = 9,
             }, {
                 create("UICorner", { CornerRadius = UDim.new(0, 5) }),
+                create("UIPadding", { PaddingLeft = UDim.new(0, 10) }),
             }, listFrame)
 
             choice:SetAttribute("AeroValue", tostring(option))
@@ -1127,6 +1247,7 @@ function Section:Dropdown(options)
     end
 
     buildChoices()
+    self:_register(element, "Dropdown", options)
     self:_add(row)
     return element
 end
@@ -1273,15 +1394,31 @@ function Section:Keybind(options)
         button.TextColor3 = listening and theme.Success or theme.Accent
     end)
 
-    watch(UserInputService.InputBegan:Connect(function(input)
-        if not listening then return end
-        if input.UserInputType == Enum.UserInputType.Keyboard then
-            if input.KeyCode ~= Enum.KeyCode.Escape then
-                key = input.KeyCode
+    watch(UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
+        if listening then
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                if input.KeyCode ~= Enum.KeyCode.Escape then
+                    key = input.KeyCode
+                end
+                listening = false
+                button.TextColor3 = theme.Accent
+                apply(true)
             end
-            listening = false
-            button.TextColor3 = theme.Accent
-            apply(true)
+            return
+        end
+
+        -- Ignore keys consumed by a focused TextBox.
+        if gameProcessedEvent then return end
+        if input.UserInputType == Enum.UserInputType.Keyboard
+            and input.KeyCode == key
+            and key ~= Enum.KeyCode.Unknown then
+
+            if options.ToggleWindow ~= false and self.Tab and self.Tab.Window then
+                self.Tab.Window:Toggle()
+            end
+            if options.OnPress then
+                options.OnPress(key)
+            end
         end
     end))
 
@@ -1295,6 +1432,7 @@ function Section:Keybind(options)
         return element
     end
 
+    self:_register(element, "Keybind", options)
     self:_add(row)
     return element
 end
@@ -1421,8 +1559,89 @@ function Section:ColorPicker(options)
         return element
     end
 
+    self:_register(element, "ColorPicker", options)
     self:_add(row)
     return element
+end
+
+-- Saved config manager. Adds a dropdown of every saved config plus the
+-- Save / Load / Refresh / Delete actions, without reopening the UI.
+function Section:Configs(options)
+    options = options or {}
+    local library = self.Tab.Window.Library
+    if not library then return nil end
+
+    local nameBox = options.NameElement
+
+    local function getNames()
+        local names = {}
+        for name in pairs(library.Configs) do
+            names[#names + 1] = name
+        end
+        table.sort(names)
+        if #names == 0 then
+            names = { "No saved configs" }
+        end
+        return names
+    end
+
+    local names = getNames()
+    local dropdown = self:Dropdown({
+        Title = options.DropdownTitle or "Saved Configs",
+        Options = names,
+        Default = options.Default or names[1],
+        Callback = function(name)
+            if options.OnSelect then options.OnSelect(name) end
+        end,
+    })
+
+    local function currentName()
+        if nameBox and nameBox.Text ~= nil and nameBox.Text ~= "" then
+            return nameBox.Text
+        end
+        return options.DefaultName or "config1"
+    end
+
+    self:Button({
+        Title = "Save Config",
+        Callback = function()
+            local name = currentName()
+            library.Configs[name] = library:GetConfig()
+            dropdown:Refresh(getNames(), name)
+            if options.OnSave then options.OnSave(name) end
+        end,
+    })
+
+    self:Button({
+        Title = "Load Config",
+        Callback = function()
+            local name = dropdown:Get()
+            if name == "No saved configs" then return end
+            library:ApplyConfig(library.Configs[name])
+            if options.OnLoad then options.OnLoad(name) end
+        end,
+    })
+
+    self:Button({
+        Title = "Refresh List",
+        Callback = function()
+            dropdown:Refresh(getNames(), dropdown:Get(), true)
+        end,
+    })
+
+    self:Button({
+        Title = "Delete Config",
+        Danger = true,
+        Callback = function()
+            local name = dropdown:Get()
+            if name == "No saved configs" then return end
+            library.Configs[name] = nil
+            dropdown:Refresh(getNames(), getNames()[1])
+            if options.OnDelete then options.OnDelete(name) end
+        end,
+    })
+
+    return dropdown
 end
 
 return Library
