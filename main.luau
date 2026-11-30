@@ -18,6 +18,19 @@ Tab.__index = Tab
 local Section = {}
 Section.__index = Section
 
+-- Global service connections must be disconnected on reload; instance-level
+-- events die with the GUI automatically.
+local connections = {}
+-- Shared across re-requires / loadstring reloads so only one AeroUI exists.
+local sharedEnv = (typeof(getgenv) == "function" and getgenv()) or _G
+local CURRENT_KEY = "__AeroUI_CurrentLibrary__"
+local currentLibrary = sharedEnv[CURRENT_KEY]
+
+local function watch(connection)
+    connections[#connections + 1] = connection
+    return connection
+end
+
 local Theme = {
     Background  = Color3.fromRGB(11, 13, 17),
     Panel       = Color3.fromRGB(18, 21, 28),
@@ -41,11 +54,26 @@ local SIDEBAR_WIDTH = 174
 
 local function create(className, properties, children, parent)
     local instance = Instance.new(className)
+    local minSize = nil
+
     for property, value in pairs(properties or {}) do
-        instance[property] = value
+        if property == "MinimumSize" then
+            -- GuiObject has no MinimumSize property; convert it to a UISizeConstraint child.
+            if typeof(value) == "UDim2" then
+                minSize = Vector2.new(value.X.Offset, value.Y.Offset)
+            elseif typeof(value) == "Vector2" then
+                minSize = value
+            end
+        else
+            instance[property] = value
+        end
     end
+
     for _, child in ipairs(children or {}) do
         child.Parent = instance
+    end
+    if minSize then
+        create("UISizeConstraint", { MinSize = minSize }, {}, instance)
     end
     if parent then
         instance.Parent = parent
@@ -122,6 +150,12 @@ local function getDefaultParent()
 end
 
 function Library.new(options)
+    -- Reload safety: tear down any previous AeroUI instance before creating a new one.
+    if currentLibrary then
+        currentLibrary:Destroy()
+        currentLibrary = nil
+    end
+
     options = options or {}
     local self = setmetatable({}, Library)
     self.Theme = mergeTheme(options.Theme)
@@ -140,8 +174,31 @@ function Library.new(options)
         gui.Parent = parent
     end
     self.Gui = gui
+    currentLibrary = self
+    sharedEnv[CURRENT_KEY] = self
 
     return self
+end
+
+-- Destroys the GUI and disconnects every global listener so reloads never stack.
+function Library:Destroy()
+    if currentLibrary == self then
+        currentLibrary = nil
+        sharedEnv[CURRENT_KEY] = nil
+    end
+
+    for _, connection in ipairs(connections) do
+        if connection and connection.Connected then
+            connection:Disconnect()
+        end
+    end
+    connections = {}
+
+    if self.Gui then
+        self.Gui:Destroy()
+        self.Gui = nil
+    end
+    self.Windows = {}
 end
 
 function Library:CreateWindow(options)
@@ -194,7 +251,7 @@ function Library:CreateWindow(options)
     end
     updateScale()
     if Camera then
-        Camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+        watch(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
     end
 
     local topbar = create("Frame", {
@@ -340,7 +397,7 @@ function Library:CreateWindow(options)
         end
     end)
 
-    UserInputService.InputChanged:Connect(function(input)
+    watch(UserInputService.InputChanged:Connect(function(input)
         if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
             local center = input.Position - dragOffset
             local size = main.AbsoluteSize
@@ -351,13 +408,13 @@ function Library:CreateWindow(options)
             )
             main.Position = UDim2.fromOffset(center.X, center.Y)
         end
-    end)
+    end))
 
-    UserInputService.InputEnded:Connect(function(input)
+    watch(UserInputService.InputEnded:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 then
             dragging = false
         end
-    end)
+    end))
 
     function window:_toggleCollapse()
         self.Collapsed = not self.Collapsed
@@ -848,12 +905,12 @@ function Section:Slider(options)
         end
     end)
 
-    UserInputService.InputEnded:Connect(function(input)
+    watch(UserInputService.InputEnded:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
             dragging = false
         end
-    end)
+    end))
 
     function element:Get()
         return value
@@ -1216,7 +1273,7 @@ function Section:Keybind(options)
         button.TextColor3 = listening and theme.Success or theme.Accent
     end)
 
-    UserInputService.InputBegan:Connect(function(input)
+    watch(UserInputService.InputBegan:Connect(function(input)
         if not listening then return end
         if input.UserInputType == Enum.UserInputType.Keyboard then
             if input.KeyCode ~= Enum.KeyCode.Escape then
@@ -1226,7 +1283,7 @@ function Section:Keybind(options)
             button.TextColor3 = theme.Accent
             apply(true)
         end
-    end)
+    end))
 
     function element:Get()
         return key
