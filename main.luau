@@ -804,15 +804,92 @@ local function initBind(bind, opts, rightOffset, width)
 		if old and old ~= bind then old:_renderBox() end
 		bind:_renderBox()
 	end)
-	bind.Box.MouseButton2Click:Connect(function()
-		if bind.Disabled or not bind.ModeCycle then return end
-		local nextMode = ({ Hold = "Toggle", Toggle = "Always", Always = "Hold" })[bind.Mode]
-		bind:SetMode(nextMode)
-		bind.Box.Text = nextMode
-		task.delay(0.8, function()
-			if bind.Box.Parent then bind:_renderBox() end
-		end)
-	end)
+	local function openModeDropdown()
+		if bind.Disabled then return end
+		Library:_closeOverlays()
+		local overlay = Library._overlay
+		if not overlay then return end
+
+		local T = Library.Theme
+		local rowH = 24
+		local height = rowH * 3 + 8
+		local pos, size = bind.ModeBox.AbsolutePosition, bind.ModeBox.AbsoluteSize
+		local screenH = Library._gui.AbsoluteSize.Y
+		local y = pos.Y + size.Y + 4
+		if y + height > screenH then y = pos.Y - height - 4 end
+
+		local catcher = textButton({ Parent = overlay, Size = UDim2.fromScale(1, 1), ZIndex = 1 })
+		local panel = frame({
+			Parent = overlay,
+			Position = UDim2.fromOffset(pos.X, y),
+			Size = UDim2.fromOffset(size.X, height),
+			BackgroundColor3 = T.Element,
+			ZIndex = 2,
+		}, { corner(6) })
+		stroke("Stroke", 1, panel)
+
+		local list = frame({
+			Parent = panel,
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(4, 4),
+			Size = UDim2.new(1, -8, 1, -8),
+			ZIndex = 2,
+		}, { listLayout({ Padding = UDim.new(0, 2) }) })
+
+		local closed = false
+		local function close()
+			if closed then return end
+			closed = true
+			if Library._closeDropdown == close then Library._closeDropdown = nil end
+			catcher:Destroy()
+			panel:Destroy()
+		end
+
+		for i, mode in ipairs({ "Hold", "Toggle", "Always" }) do
+			local b = textButton({
+				Parent = list,
+				LayoutOrder = i,
+				Size = UDim2.new(1, 0, 0, rowH),
+				Text = mode,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				TextColor3 = bind.Mode == mode and T.Accent or T.Text,
+				BackgroundColor3 = T.Stroke,
+				ZIndex = 3,
+			}, { corner(4) })
+			b.MouseEnter:Connect(function() b.BackgroundTransparency = 0 end)
+			b.MouseLeave:Connect(function() b.BackgroundTransparency = 1 end)
+			b.Activated:Connect(function()
+				bind:SetMode(mode)
+				close()
+			end)
+		end
+
+		Library._closeDropdown = close
+		catcher.Activated:Connect(close)
+	end
+
+	bind.ModeBox = textButton({
+		Parent = bind.Row,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -rightOffset - width - 58, 0.5, 0),
+		Size = UDim2.fromOffset(56, 20),
+		BackgroundTransparency = 0,
+		Text = bind.Mode,
+		TextSize = 10,
+		ZIndex = 3,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, { corner(4) })
+	themed(bind.ModeBox, { BackgroundColor3 = "Element" })
+	stroke("Stroke", 1, bind.ModeBox)
+
+	function bind:_renderModeBox()
+		self.ModeBox.Text = self.Mode
+		self.ModeBox.TextColor3 = Library.Theme.Text
+	end
+	onTheme(bind.ModeBox, function() bind:_renderModeBox() end)
+
+	bind.ModeBox.Activated:Connect(openModeDropdown)
+	bind.Box.MouseButton2Click:Connect(openModeDropdown)
 
 	table.insert(Library._binds, bind)
 	bind:_renderBox()
@@ -825,14 +902,14 @@ end
 
 function Toggle:_initBindBox(bind, opts)
 	initBind(bind, opts, 48, 46)
-	self._label.Size = UDim2.new(1, -108, 1, 0)
+	self._label.Size = UDim2.new(1, -164, 1, 0)
 end
 
 function Section:AddKeybind(opts)
 	opts = normalize(opts)
 	local el = newElement(self, opts, Keybind, 30)
 	el._onClick = opts.OnClick
-	el._label.Size = UDim2.new(1, -100, 1, 0)
+	el._label.Size = UDim2.new(1, -156, 1, 0)
 	initBind(el, opts, 10, 76)
 	return el
 end
@@ -861,6 +938,7 @@ end
 function Keybind:SetMode(mode, silent)
 	if mode ~= "Hold" and mode ~= "Toggle" and mode ~= "Always" then return end
 	self.Mode = mode
+	if self.ModeBox and self._renderModeBox then self:_renderModeBox() end
 	self:_setState(mode == "Always")
 	if not silent then self.Changed:Fire(self:Serialize()) end
 end
@@ -897,6 +975,10 @@ function Keybind:SetDisabled(d)
 	if self._sub then
 		self.Box.Interactable = not self.Disabled
 		self.Box.TextTransparency = self.Disabled and 0.5 or 0
+		if self.ModeBox then
+			self.ModeBox.Interactable = not self.Disabled
+			self.ModeBox.TextTransparency = self.Disabled and 0.5 or 0
+		end
 	else
 		self._blocker.Visible = self.Disabled
 	end
@@ -905,6 +987,7 @@ end
 function Keybind:SetVisible(v)
 	if self._sub then
 		self.Box.Visible = v and true or false
+		if self.ModeBox then self.ModeBox.Visible = v and true or false end
 	else
 		Element.SetVisible(self, v)
 	end
@@ -920,6 +1003,7 @@ function Keybind:Destroy()
 			Library.Flags[self.Flag] = nil
 		end
 		self.Box:Destroy()
+		if self.ModeBox then self.ModeBox:Destroy() end
 	else
 		Element.Destroy(self)
 	end
