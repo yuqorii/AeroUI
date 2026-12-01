@@ -8,9 +8,9 @@
 
 	Section:AddToggle   { Name, Default, Flag, Callback, Tooltip }      :Set :Get :Toggle :AddKeybind
 	Section:AddSlider   { Name, Min, Max, Default, Increment, Decimals, Suffix, Flag, Callback }  :Set :Get :SetRange
-	Section:AddDropdown { Name, Options, Default, Multi, AllowNone, Width, Placeholder, Flag, Callback }
-	                    :Set :Get :SetOptions :AddOption :RemoveOption :SelectAll :Clear
-	Section:AddKeybind  { Name, Default, Mode = "Hold"|"Toggle"|"Always", Flag, Callback(state), OnClick }
+	Section:AddDropdown { Name, Options, Default, Multi, AllowNone, Width, Placeholder, Flag, Callback, Refresh }
+	                    :Set :Get :SetOptions :AddOption :RemoveOption :SelectAll :Clear :RefreshOptions
+	Section:AddKeybind  { Name, Default, Mode = "Hold"|"Toggle"|"Always", MenuToggle, Flag, Callback(state), OnClick }
 	                    :Set(key, mode) :Get :GetState :SetMode :GetMode :OnStateChanged :OnClick
 	Section:AddButton   { Name, Callback, Confirm }                     :Fire :SetText
 	Section:AddTextbox  { Name, Default, Placeholder, Numeric, Live, ClearOnFocus, Flag, Callback }
@@ -768,6 +768,7 @@ local function initBind(bind, opts, rightOffset, width)
 	bind.Mode = (opts.Mode == "Toggle" or opts.Mode == "Always") and opts.Mode or "Hold"
 	bind.State = false
 	bind.ModeCycle = opts.ModeCycle ~= false
+	bind._menuToggle = opts.MenuToggle == true
 	bind._default = { Key = bind.Key, Mode = bind.Mode }
 
 	bind.Box = textButton({
@@ -815,6 +816,9 @@ local function initBind(bind, opts, rightOffset, width)
 
 	table.insert(Library._binds, bind)
 	bind:_renderBox()
+	if bind._menuToggle and bind.Window then
+		bind.Window:SetToggleKey(bind.Key)
+	end
 	if bind.Mode == "Always" then bind:_setState(true) end
 	if bind.Flag then Library.Flags[bind.Flag] = bind.State end
 end
@@ -847,6 +851,9 @@ end
 function Keybind:Set(key, mode, silent)
 	self.Key = resolveKey(key)
 	if mode then self:SetMode(mode, true) end
+	if self._menuToggle and self.Window then
+		self.Window:SetToggleKey(self.Key)
+	end
 	self:_renderBox()
 	if not silent then self.Changed:Fire(self:Serialize()) end
 end
@@ -1071,6 +1078,7 @@ function Section:AddDropdown(opts)
 	el.Multi = opts.Multi == true
 	el.AllowNone = opts.AllowNone == true or el.Multi
 	el.Placeholder = opts.Placeholder or "None"
+	el.Refresh = opts.Refresh
 	el.Values, el.Selected = {}, {}
 	for _, v in ipairs(opts.Options or opts.Values or {}) do table.insert(el.Values, tostring(v)) end
 
@@ -1135,6 +1143,12 @@ function Dropdown:_renderText()
 	self._text.TextColor3 = (#list == 0) and T.SubText or T.Text
 end
 
+function Dropdown:_syncOpen()
+	if self._openRefresh then
+		self._openRefresh()
+	end
+end
+
 function Dropdown:_apply(new, silent)
 	local before = table.concat(self:_list(), "\0")
 	self.Selected = new
@@ -1163,6 +1177,7 @@ function Dropdown:Set(value, silent)
 		end
 	end
 	self:_apply(new, silent)
+	self:_syncOpen()
 end
 
 function Dropdown:_sanitize(silent)
@@ -1174,6 +1189,7 @@ function Dropdown:_sanitize(silent)
 		keep[self.Values[1]] = true
 	end
 	self:_apply(keep, silent)
+	self:_syncOpen()
 end
 
 function Dropdown:SetOptions(values, silent)
@@ -1183,6 +1199,16 @@ function Dropdown:SetOptions(values, silent)
 end
 
 function Dropdown:GetOptions() return table.clone(self.Values) end
+
+function Dropdown:RefreshOptions()
+	if self.Refresh then
+		local ok, result = pcall(self.Refresh, self)
+		if ok and type(result) == "table" then
+			self:SetOptions(result)
+		end
+	end
+	self:_syncOpen()
+end
 
 function Dropdown:AddOption(name)
 	name = tostring(name)
@@ -1203,10 +1229,12 @@ function Dropdown:SelectAll()
 	local all = {}
 	for _, v in ipairs(self.Values) do all[v] = true end
 	self:_apply(all)
+	self:_syncOpen()
 end
 
 function Dropdown:Clear()
 	if self.Multi or self.AllowNone then self:_apply({}) end
+	self:_syncOpen()
 end
 
 function Dropdown:Reset()
@@ -1230,12 +1258,18 @@ function Dropdown:_open()
 	if not overlay then return end
 	local T = Library.Theme
 	local rowH, maxRows = 24, 7
-	local searchable = #self.Values > 8
+	local searchable = #self.Values > 8 or self.Refresh ~= nil
 	local searchH = searchable and 30 or 0
-	local height = math.min(#self.Values, maxRows) * rowH + 8 + searchH
-	if #self.Values == 0 then height = 32 end
+	local refreshH = self.Refresh and 28 or 0
+
+	local function computeHeight()
+		local h = math.min(#self.Values, maxRows) * rowH + 8 + searchH + refreshH
+		if #self.Values == 0 then h = 32 + searchH + refreshH end
+		return h
+	end
 
 	local pos, size = self.Box.AbsolutePosition, self.Box.AbsoluteSize
+	local height = computeHeight()
 	local screenH = Library._gui.AbsoluteSize.Y
 	local y = pos.Y + size.Y + 4
 	if y + height > screenH then y = pos.Y - height - 4 end
@@ -1255,7 +1289,7 @@ function Dropdown:_open()
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Position = UDim2.fromOffset(4, 4 + searchH),
-		Size = UDim2.new(1, -8, 1, -8 - searchH),
+		Size = UDim2.new(1, -8, 1, -8 - searchH - refreshH),
 		CanvasSize = UDim2.new(),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 2,
@@ -1263,12 +1297,25 @@ function Dropdown:_open()
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 	}, { listLayout() })
 
+	local emptyLabel = textLabel({
+		Parent = panel,
+		Visible = false,
+		Position = UDim2.fromOffset(0, searchH),
+		Size = UDim2.new(1, 0, 1, -(searchH + refreshH)),
+		Text = "No options",
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextColor3 = T.SubText,
+	})
+
 	local buttons = {}
 	local closed = false
+	local filter = ""
+
 	local function close()
 		if closed then return end
 		closed = true
-		Library._closeDropdown = nil
+		if Library._closeDropdown == close then Library._closeDropdown = nil end
+		self._openRefresh, self._openClose = nil, nil
 		catcher:Destroy()
 		panel:Destroy()
 		tween(self._chev, { Rotation = 0 })
@@ -1280,7 +1327,7 @@ function Dropdown:_open()
 		end
 	end
 
-	local function populate(filter)
+	local function populate()
 		for _, b in pairs(buttons) do b:Destroy() end
 		buttons = {}
 		local order = 0
@@ -1314,6 +1361,25 @@ function Dropdown:_open()
 			end
 		end
 		recolor()
+		emptyLabel.Visible = (#self.Values == 0)
+	end
+
+	local function resize()
+		local h = computeHeight()
+		local p = self.Box.AbsolutePosition
+		local s = self.Box.AbsoluteSize
+		local ny = p.Y + s.Y + 4
+		local sh = Library._gui.AbsoluteSize.Y
+		if ny + h > sh then ny = p.Y - h - 4 end
+		panel.Position = UDim2.fromOffset(p.X, ny)
+		panel.Size = UDim2.fromOffset(s.X, h)
+		scroller.Size = UDim2.new(1, -8, 1, -8 - searchH - refreshH)
+	end
+
+	local function refreshPanel()
+		if closed then return end
+		resize()
+		populate()
 	end
 
 	if searchable then
@@ -1333,22 +1399,48 @@ function Dropdown:_open()
 			Text = "",
 		}, { corner(4), padding(0, 6, 0, 8) })
 		search:GetPropertyChangedSignal("Text"):Connect(function()
-			populate(search.Text:lower())
+			filter = search.Text:lower()
+			populate()
 		end)
 	end
 
-	if #self.Values == 0 then
-		textLabel({
+	if self.Refresh then
+		local refreshBtn = textButton({
 			Parent = panel,
-			Size = UDim2.fromScale(1, 1),
-			Text = "No options",
-			TextXAlignment = Enum.TextXAlignment.Center,
+			AnchorPoint = Vector2.new(0.5, 1),
+			Position = UDim2.new(0.5, 0, 1, -4),
+			Size = UDim2.new(1, -8, 0, 22),
+			BackgroundColor3 = T.Section,
+			BackgroundTransparency = 0,
+			Text = "Refresh",
+			TextSize = 11,
 			TextColor3 = T.SubText,
-		})
-	else
-		populate("")
+			ZIndex = 3,
+		}, { corner(4) })
+		refreshBtn.MouseEnter:Connect(function()
+			refreshBtn.TextColor3 = Library.Theme.Text
+			refreshBtn.BackgroundColor3 = Library.Theme.Stroke
+		end)
+		refreshBtn.MouseLeave:Connect(function()
+			refreshBtn.TextColor3 = Library.Theme.SubText
+			refreshBtn.BackgroundColor3 = Library.Theme.Section
+		end)
+		refreshBtn.Activated:Connect(function()
+			refreshBtn.Text = "Refreshing..."
+			local ok, result = pcall(self.Refresh, self)
+			if ok and type(result) == "table" then
+				self:SetOptions(result)
+			end
+			if not closed and refreshBtn.Parent then
+				refreshBtn.Text = "Refresh"
+				refreshPanel()
+			end
+		end)
 	end
 
+	populate()
+	self._openRefresh = refreshPanel
+	self._openClose = close
 	Library._closeDropdown = close
 	catcher.Activated:Connect(close)
 	tween(self._chev, { Rotation = 180 })
@@ -1593,6 +1685,9 @@ function Tab:AddConfigManager(side)
 		Options = Library:ListConfigs(),
 		AllowNone = true,
 		Placeholder = "None",
+		Refresh = function()
+			return Library:ListConfigs()
+		end,
 	})
 	local function refresh() list:SetOptions(Library:ListConfigs()) end
 	local function pick()
@@ -1820,7 +1915,16 @@ function Window:SetVisible(v)
 end
 function Window:Toggle() self:SetVisible(not self.Visible) end
 function Window:IsVisible() return self.Visible end
-function Window:SetToggleKey(key) self.ToggleKey = resolveKey(key) or Enum.KeyCode.Insert end
+function Window:SetToggleKey(key)
+	if key == nil or key == false then
+		self.ToggleKey = nil
+		return
+	end
+	local resolved = resolveKey(key)
+	if resolved then
+		self.ToggleKey = resolved
+	end
+end
 function Window:SetScale(s) self._scale.Scale = math.clamp(tonumber(s) or 1, 0.5, 2) end
 function Window:SetTitle(t)
 	self.Title = tostring(t)
@@ -2164,7 +2268,7 @@ function Library:CreateWindow(opts)
 			return
 		end
 		if UserInputService:GetFocusedTextBox() then return end
-		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == window.ToggleKey then
+		if window.ToggleKey and keyMatches(window.ToggleKey, input) and input.UserInputType == Enum.UserInputType.Keyboard then
 			window:Toggle()
 			return
 		end
