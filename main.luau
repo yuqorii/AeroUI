@@ -767,7 +767,6 @@ local function initBind(bind, opts, rightOffset, width)
 	bind.Key = resolveKey(opts.Default)
 	bind.Mode = (opts.Mode == "Toggle" or opts.Mode == "Always") and opts.Mode or "Hold"
 	bind.State = false
-	bind.ModeCycle = opts.ModeCycle ~= false
 	bind._menuToggle = opts.MenuToggle == true
 	bind._default = { Key = bind.Key, Mode = bind.Mode }
 
@@ -815,8 +814,8 @@ local function initBind(bind, opts, rightOffset, width)
 		local height = rowH * 3 + 8
 		local pos, size = bind.Box.AbsolutePosition, bind.Box.AbsoluteSize
 		local screenH = Library._gui.AbsoluteSize.Y
-		local y = pos.Y + size.Y + 4
-		if y + height > screenH then y = pos.Y - height - 4 end
+		local y = pos.Y
+		if y + height > screenH then y = math.max(0, screenH - height - 4) end
 
 		local catcher = textButton({ Parent = overlay, Size = UDim2.fromScale(1, 1), ZIndex = 1 })
 		local panel = frame({
